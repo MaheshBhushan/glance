@@ -5,11 +5,16 @@ import math
 import pytest
 from PIL import Image, ImageDraw, ImageFont
 
-from glance import cli, paste
+from glance import cache, cli, look, paste
 from glance.model import Box, Glance, Line, Thing
 from glance.ocr import OVERLAP, SIDE, merge, plan, sideways
 from glance.render import as_text, layout, object_map
 from glance.vision import banned_tokens, parse_located
+
+
+@pytest.fixture(autouse=True)
+def own_cache(tmp_path_factory, monkeypatch):
+    monkeypatch.setenv("XDG_RUNTIME_DIR", str(tmp_path_factory.mktemp("runtime")))
 
 
 def line(text, x, y, char=10, height=20, angle=0.0):
@@ -134,16 +139,14 @@ def test_phone_photo_orientation_is_applied(tmp_path):
     exif[274] = 6
     path = tmp_path / "phone.jpg"
     Image.new("RGB", (40, 20)).save(path, exif=exif)
-    assert cli.load(str(path), 0).size == (20, 40)
-    assert cli.load(str(path), 90).size == (40, 20)
+    assert look.decode(path.read_bytes(), 0).size == (20, 40)
+    assert look.decode(path.read_bytes(), 90).size == (40, 20)
 
 
-def test_transparent_pixels_become_white(monkeypatch):
+def test_transparent_pixels_become_white():
     buffer = io.BytesIO()
     Image.new("RGBA", (4, 4), (0, 0, 0, 0)).save(buffer, "PNG")
-    buffer.seek(0)
-    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(buffer))
-    assert cli.load("-", 0).getpixel((0, 0)) == (255, 255, 255)
+    assert look.decode(buffer.getvalue(), 0).getpixel((0, 0)) == (255, 255, 255)
 
 
 @pytest.mark.parametrize("argv", [[], ["a.png", "--clipboard"], ["--bogus"]])
@@ -161,7 +164,7 @@ def keys(*chunks):
 
 @pytest.mark.parametrize("key", [b"\x16", b"\r", b"\n", b"\x1b[200~\x1b[201~"])
 def test_paste_key_takes_the_clipboard(key):
-    assert paste.next_paste(keys(b"\x1b[A", b"x", key)) == [paste.CLIPBOARD]
+    assert paste.next_paste(keys(b"\x1b[A", b"x", key)) == [cli.CLIPBOARD]
 
 
 @pytest.mark.parametrize("key", [b"q", b"\x04", b"\x1b", b""])
@@ -187,7 +190,7 @@ def test_pasted_prose_names_no_file():
 
 def redrawn(image, lines=()):
     g = Glance("x", image.width, image.height, lines=list(lines))
-    cli.redraw(g, image, color=False)
+    look.redraw(g, image, None)
     return g
 
 
@@ -242,14 +245,14 @@ def test_colours_of_bars_and_text_are_reported():
 def test_photo_without_text_gets_no_false_borders():
     noise = Image.effect_noise((400, 300), 60).convert("RGB")
     g = Glance("x", 400, 300)
-    assert cli.redraw(g, noise, color=False) is True
+    assert look.redraw(g, noise, None) == (True, "")
     assert g.borders == [] and g.screen == ""
 
 
 def test_colour_screen_shows_the_picture():
     image = Image.new("RGB", (400, 200), "#1a73e8")
     g = Glance("x", 400, 200)
-    cli.redraw(g, image, color=True)
+    look.redraw(g, image, 100)
     assert "\x1b[38;2;26;115;232;48;2;26;115;232m" in g.screen
 
 
@@ -271,3 +274,32 @@ def test_borders_of_a_large_photo_keep_image_coordinates():
     ImageDraw.Draw(image).line((400, 1200, 2800, 1200), fill="black", width=12)
     g = redrawn(image, [line(f"text {i}", 600, 200 + 100 * i, char=40, height=60) for i in range(6)])
     assert any(abs(s.y0 - 1200) < 15 and s.x0 < 450 and s.x1 > 2750 for s in g.borders)
+
+
+def test_repeated_image_is_answered_without_the_engines(tmp_path, capsys, monkeypatch):
+    path = tmp_path / "shot.png"
+    picture([(40, 40, "Settings")]).save(path)
+    cli.main(["-q", str(path)])
+    first = capsys.readouterr().out
+    monkeypatch.setattr(look.Looker, "answer", lambda *_: ("looked again", ""))
+    cli.main(["-q", str(path)])
+    assert capsys.readouterr().out == first
+    for changed in (["--fresh"], ["--rotate", "90"], ["--json"], ["-t"]):
+        cli.main(["-q", *changed, str(path)])
+        assert "looked again" in capsys.readouterr().out
+    picture([(40, 40, "Edited")]).save(path)
+    cli.main(["-q", str(path)])
+    assert "looked again" in capsys.readouterr().out
+
+
+def test_cache_is_private_bounded_and_optional(monkeypatch):
+    monkeypatch.setattr(cache, "KEEP", 3)
+    for i in range(6):
+        cache.put(f"k{i}", "out", "")
+    assert len(list(cache.folder().iterdir())) == 3
+    assert cache.folder().stat().st_mode & 0o077 == 0
+    (cache.folder() / "broken").write_text("{")
+    assert cache.get("broken") is None
+    monkeypatch.delenv("XDG_RUNTIME_DIR")
+    cache.put("k", "out", "")
+    assert cache.get("k") is None

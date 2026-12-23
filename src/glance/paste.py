@@ -1,6 +1,5 @@
 """Images from the clipboard, and the prompt that waits for a paste. This file owns the terminal input."""
 
-import io
 import os
 import shlex
 import subprocess
@@ -9,9 +8,11 @@ import termios
 import tty
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-CLIPBOARD = "clipboard"
+from .cli import CLIPBOARD
+
 PROMPT = "Press Ctrl+V to paste an image, or drop an image file here. Press q to quit."
 PASTE_START, PASTE_END = b"\x1b[200~", b"\x1b[201~"
 CTRL_D, CTRL_V, ESCAPE = b"\x04", b"\x16", b"\x1b"
@@ -24,14 +25,14 @@ def _wl_paste(*args: str) -> bytes:
     return got.stdout
 
 
-def clipboard_image() -> io.BytesIO | str:
-    """The copied image, or the path when a file manager copied an image file."""
+def clipboard_image() -> bytes:
+    """The copied image, or the image file that a file manager copied."""
     types = _wl_paste("--list-types").decode().split("\n")
     images = [t for t in types if t.startswith("image/") and t != "image/svg+xml"]
     if images:
-        return io.BytesIO(_wl_paste("--type", "image/png" if "image/png" in images else images[0]))
+        return _wl_paste("--type", "image/png" if "image/png" in images else images[0])
     if "text/uri-list" in types and (files := paths(_wl_paste("--type", "text/uri-list").decode())):
-        return files[0]
+        return Path(files[0]).read_bytes()
     raise OSError("no image on the clipboard")
 
 

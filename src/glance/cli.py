@@ -1,18 +1,16 @@
 """The glance command. stdout carries the result; stderr carries diagnostics."""
 
 import argparse
-import io
-import json
 import os
 import shutil
 import sys
 import time
 from collections.abc import Iterable
+from pathlib import Path
 
-from PIL import Image, ImageOps
+from . import cache
 
-from . import paste
-from .model import Glance, Segment
+CLIPBOARD = "clipboard"
 
 EPILOG = """examples:
   glance                             wait for Ctrl+V, read the pasted image, repeat
@@ -50,6 +48,7 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         default="auto",
         help="redraw the image in colour; auto does so on a terminal, not in a pipe",
     )
+    p.add_argument("--fresh", action="store_true", help="look again, even at an image seen before")
     p.add_argument("-q", "--quiet", action="store_true", help="no timing on stderr")
     args = p.parse_args(argv)
     if args.images and args.clipboard:
@@ -59,125 +58,75 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     return args
 
 
-def load(source: str, rotate: int) -> Image.Image:
-    if source == paste.CLIPBOARD:
-        file = paste.clipboard_image()
-    else:
-        file = io.BytesIO(sys.stdin.buffer.read()) if source == "-" else source
-    with Image.open(file) as opened:
-        image = ImageOps.exif_transpose(opened)
-        if image.has_transparency_data:
-            # Transparent pixels often hold black; show them on white, as a viewer would.
-            image = image.convert("RGBA")
-            image = Image.alpha_composite(Image.new("RGBA", image.size, "white"), image)
-        image = image.convert("RGB")
-    return image.rotate(-rotate, expand=True) if rotate else image
-
-
-def redraw(g: Glance, image: Image.Image, color: bool) -> bool:
-    """Fill in the borders, areas, text colours and the redrawn screen.
-
-    Returns True for an ordinary photo, which borders cannot describe.
-    """
-    import numpy as np
-
-    from . import screen, shapes
-    from .color import NAMES, nearest
-
-    pixels, lines, scale = np.asarray(image), g.lines, 1.0
-    flat = shapes.is_flat(pixels)
-    if not flat:
-        pixels, lines, scale = shapes.shrink(pixels, lines, 1600)
-    pixels, lines = shapes.level(pixels, lines)
-    char = shapes.char_width(lines, pixels.shape[1])
-    # Walls, shelves and shadows in an ordinary photo would all count as borders.
-    document = len(lines) >= 5
-    borders, strokes = [], None
-    if flat or document:
-        borders, strokes = shapes.borders(pixels, lines, char, flat)
-        g.borders = [Segment(*(v / scale for v in (s.x0, s.y0, s.x1, s.y1))) for s in borders]
-    inks = [shapes.text_colors(pixels, line) for line in lines]
-    if flat:
-        g.areas = shapes.areas(pixels, char)
-        g.text_colors = [" on ".join(NAMES[i] for i in nearest(np.stack(pair))) for pair in inks]
-    photo = not (flat or document)
-    if photo and not color:
-        return True
-    columns = shutil.get_terminal_size().columns if color else screen.MAX_COLUMNS
-    drawn = screen.draw(
-        lines, borders, strokes if flat else None, (pixels.shape[1], pixels.shape[0]), char, columns
-    )
-    if not color:
-        g.screen = drawn.plain()
-        return photo
-    # Without automatic wrapping a screen wider than the terminal is cut off instead of falling apart.
-    g.screen = f"\x1b[?7l{screen.colored(drawn, pixels, lines, inks, flat)}\x1b[?7h"
-    needed = drawn.cells.shape[1]
-    if needed > columns:
-        print(
-            f"glance: {g.source}: the terminal shows {columns} of {needed} columns; "
-            "widen it, shrink its font, or use: glance --color always IMAGE | less -RS",
-            file=sys.stderr,
-        )
-    return photo
-
-
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
         if args.images or args.clipboard:
-            return run(args, args.images or [paste.CLIPBOARD])
-        run(args, paste.pastes())
-        return 0
+            return run(args, args.images or [CLIPBOARD])
+        return prompt(args)
     except KeyboardInterrupt:
         return 130
 
 
-def run(args: argparse.Namespace, sources: Iterable[str]) -> int:
-    from . import color, render
-    from .ocr import Reader, sideways
+def prompt(args: argparse.Namespace) -> int:
+    """Answer pasted images until the user quits."""
+    from threading import Thread
 
+    from .look import Looker
+    from .paste import pastes
+
+    looker = Looker()
+    # The user needs a moment to paste, which is enough to load most of what the answer needs.
+    Thread(target=looker.warm, args=(not args.text,), daemon=True).start()
+    run(args, pastes(), looker)
+    return 0
+
+
+def read(source: str) -> bytes:
+    if source == CLIPBOARD:
+        from .paste import clipboard_image
+
+        return clipboard_image()
+    return sys.stdin.buffer.read() if source == "-" else Path(source).read_bytes()
+
+
+def run(args: argparse.Namespace, sources: Iterable[str], looker=None) -> int:
     in_color = not args.json and (
         args.color == "always"
         or (args.color == "auto" and sys.stdout.isatty() and not os.environ.get("NO_COLOR"))
     )
-    reader = florence = None
+    # Only a coloured screen is fitted to the terminal.
+    columns = shutil.get_terminal_size().columns if in_color else None
     failed = False
     for n, source in enumerate(sources):
         start = time.perf_counter()
+        name = "stdin" if source == "-" else source
         try:
-            image = load(source, args.rotate)
-        except (OSError, Image.DecompressionBombError) as e:
-            print(f"glance: {source}: {e}", file=sys.stderr)
+            data = read(source)
+            key = cache.key(data, name, args.text, args.json, args.describe, args.rotate, columns)
+            answer = None if args.fresh else cache.get(key)
+            if answer is None:
+                # Importing the engines takes longer than a remembered answer does.
+                if looker is None:
+                    from .look import Looker
+
+                    looker = Looker()
+                answer = looker.answer(data, name, args, columns)
+                cache.put(key, *answer)
+        except (OSError, ValueError) as e:
+            print(f"glance: {name}: {e}", file=sys.stderr)
             failed = True
             continue
-        name = "stdin" if source == "-" else source
-        g = Glance(name, image.width, image.height, colors=color.dominant(image))
-        reader = reader or Reader()
-        g.lines = reader.read(image)
-        if sideways(g.lines):
-            print(f"glance: {name}: text looks sideways, try --rotate 90 or --rotate 270", file=sys.stderr)
-        if args.text and not args.json and (doubtful := render.uncertain(g.lines)):
-            print(f"glance: {name}: {doubtful}", file=sys.stderr)
-        if not args.text:
-            photo = redraw(g, image, in_color)
-            if photo or args.describe:
-                if florence is None:
-                    from .vision import Florence
-
-                    florence = Florence()
-                g.caption, g.things = florence.look(image)
-
-        if args.json:
-            print(json.dumps(render.as_dict(g), ensure_ascii=False), flush=True)
-        else:
-            if n:
-                print()
-            if args.text and len(args.images) > 1:
-                print(f"image: {name}")
-            print(render.layout(g.lines) if args.text else render.as_text(g), flush=True)
+        output, notes = answer
+        if n and not args.json:
+            print()
+        if args.text and not args.json and len(args.images) > 1:
+            print(f"image: {name}")
+        print(output, flush=True)
+        if notes:
+            print(notes, file=sys.stderr)
         if not args.quiet:
-            print(f"glance: {name}: {time.perf_counter() - start:.1f} s", file=sys.stderr)
+            print(f"glance: {name}: {time.perf_counter() - start:.2f} s", file=sys.stderr)
     return int(failed)
 
 

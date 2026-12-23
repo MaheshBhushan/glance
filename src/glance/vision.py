@@ -32,22 +32,24 @@ OBJECTS = "Locate the objects with category name in the image."
 LOCATED = re.compile(r"([^<>]*)((?:<loc_\d+>){4,})")
 
 
-def model_dir() -> Path:
-    """Path of the downloaded model. The first call downloads about 370 MB."""
+def _snapshot(local_only: bool) -> Path:
     from huggingface_hub import snapshot_download
 
-    def fetch(local_only: bool) -> Path:
-        return Path(
-            snapshot_download(REPO, revision=REVISION, allow_patterns=FILES, local_files_only=local_only)
-        )
+    return Path(snapshot_download(REPO, revision=REVISION, allow_patterns=FILES, local_files_only=local_only))
 
+
+def cached_model() -> Path | None:
+    """Path of the model if it is already on this machine."""
     try:
-        path = fetch(True)
-        if all((path / f).exists() for f in FILES):
-            return path
+        path = _snapshot(True)
     except FileNotFoundError:  # LocalEntryNotFoundError: nothing cached yet
-        pass
-    return fetch(False)
+        return None
+    return path if all((path / f).exists() for f in FILES) else None
+
+
+def model_dir() -> Path:
+    """Path of the model. The first call downloads about 370 MB."""
+    return cached_model() or _snapshot(False)
 
 
 def compile_vision(path: Path):
