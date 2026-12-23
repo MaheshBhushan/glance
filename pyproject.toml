@@ -1,6 +1,6 @@
 [project]
 name = "glance"
-version = "0.1.0"
+version = "0.2.0"
 description = "Turn an image into plain text that an LLM or agent can read"
 readme = "README.md"
 requires-python = ">=3.13"

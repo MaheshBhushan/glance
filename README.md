@@ -51,6 +51,21 @@ uv tool install .
 Everything runs on the CPU of this machine; no image leaves it. The first photo
 downloads the picture model (370 MB) into the Hugging Face cache.
 
+## Speed
+
+Median times on a four-core laptop (Intel i5-1135G7) that was also doing other work:
+
+| Image | First version | Now | In the paste prompt | Same image again |
+|---|---|---|---|---|
+| Web page, 1280x900 | 11.9 s | 3.0 s | 2.0 s | 0.03 s |
+| Phone photo of a receipt, 8 MP | 15.4 s | 3.4 s | not measured | 0.03 s |
+| Photo without text | 8.2 s | 6.9 s | 3.3 s | 0.03 s |
+
+`glance` without arguments loads the engines while it waits for a paste and keeps them loaded.
+
+Answers to the last 200 images are kept in `$XDG_RUNTIME_DIR/glance`, which is memory that only you
+can read and that empties at logout. `--fresh` looks again.
+
 ## How it works
 
 | Part | File | Engine |
@@ -59,6 +74,8 @@ downloads the picture model (370 MB) into the Hugging Face cache.
 | Description and objects | `vision.py` | Florence-2 base on OpenVINO and ONNX Runtime |
 | Borders, coloured areas, strokes | `shapes.py` | OpenCV |
 | Redrawn image | `screen.py` | NumPy |
+| Order of work for one image | `look.py` | Pillow |
+| Remembered answers | `cache.py` | plain Python |
 | Report, `-t` layout, map | `render.py` | plain Python |
 
 ## Limits
