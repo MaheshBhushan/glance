@@ -1,9 +1,11 @@
 """Describe the picture itself: caption and located objects, from Florence-2 on the CPU.
 
 This file owns the model. It runs the quantized ONNX export directly, so no torch is needed.
+OpenVINO runs the image encoder, the slowest part, about twice as fast as ONNX Runtime does.
 """
 
 import re
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -14,8 +16,9 @@ from .model import Box, Thing
 
 REPO = "onnx-community/Florence-2-base-ft"
 REVISION = "e88a44eaf3791a35eae0c5a47b3dbcd36e67eb6f"
-GRAPHS = ("vision_encoder", "embed_tokens", "encoder_model", "decoder_model_merged")
-FILES = ["tokenizer.json", *(f"onnx/{g}_int8.onnx" for g in GRAPHS)]
+VISION = "onnx/vision_encoder_fp16.onnx"  # smaller versions miss small objects
+GRAPHS = ("embed_tokens", "encoder_model", "decoder_model_merged")
+FILES = ["tokenizer.json", VISION, *(f"onnx/{g}_int8.onnx" for g in GRAPHS)]
 
 SIDE = 768
 MEAN = np.array([0.485, 0.456, 0.406], np.float32)
@@ -30,7 +33,7 @@ LOCATED = re.compile(r"([^<>]*)((?:<loc_\d+>){4,})")
 
 
 def model_dir() -> Path:
-    """Path of the downloaded model. The first call downloads about 275 MB."""
+    """Path of the downloaded model. The first call downloads about 370 MB."""
     from huggingface_hub import snapshot_download
 
     def fetch(local_only: bool) -> Path:
@@ -45,6 +48,15 @@ def model_dir() -> Path:
     except FileNotFoundError:  # LocalEntryNotFoundError: nothing cached yet
         pass
     return fetch(False)
+
+
+def compile_vision(path: Path):
+    import openvino
+
+    core = openvino.Core()
+    graph = core.read_model(path)
+    graph.reshape([1, 3, SIDE, SIDE])
+    return core.compile_model(graph, "CPU", {"PERFORMANCE_HINT": "LATENCY"})
 
 
 def parse_located(text: str, width: int, height: int) -> list[Thing]:
@@ -76,17 +88,25 @@ class Florence:
         path = path or model_dir()
         opts = ort.SessionOptions()
         opts.log_severity_level = 3
-        self.vision, self.embed, self.encoder, self.decoder = (
-            ort.InferenceSession(path / f"onnx/{g}_int8.onnx", opts, providers=["CPUExecutionProvider"])
-            for g in GRAPHS
-        )
+
+        def session(graph: str) -> ort.InferenceSession:
+            return ort.InferenceSession(
+                path / f"onnx/{graph}_int8.onnx", opts, providers=["CPUExecutionProvider"]
+            )
+
+        # Loading is mostly single-threaded, so the parts load side by side.
+        self.pool = ThreadPoolExecutor(4)
+        vision = self.pool.submit(compile_vision, path / VISION)
+        self.embed, self.encoder, self.decoder = self.pool.map(session, GRAPHS)
+        self.vision = vision.result()
         self.tokenizer = Tokenizer.from_file(path / "tokenizer.json").compile()
 
     def look(self, image: Image.Image) -> tuple[str, list[Thing]]:
         """Return a caption and the located objects."""
         features = self.encode_image(image)
+        objects = self.pool.submit(self.generate, features, OBJECTS, 512)
         caption = self.generate(features, CAPTION, 256)
-        things = parse_located(self.generate(features, OBJECTS, 512), image.width, image.height)
+        things = parse_located(objects.result(), image.width, image.height)
         # A "poster" or "screenshot" that fills the frame is the image itself.
         return caption, [t for t in things if t.box.area < 0.95 * image.width * image.height]
 
@@ -94,7 +114,7 @@ class Florence:
         # The model expects a square; stretching keeps every position a plain fraction of the image.
         pixels = np.asarray(image.resize((SIDE, SIDE), Image.Resampling.BICUBIC), np.float32) / 255
         pixels = ((pixels - MEAN) / STD).transpose(2, 0, 1)[None]
-        return self.vision.run(None, {"pixel_values": pixels})[0]
+        return self.vision([pixels])[0]
 
     def generate(self, features: np.ndarray, prompt: str, max_tokens: int) -> str:
         ids = np.array([self.tokenizer.encode(prompt).ids], np.int64)

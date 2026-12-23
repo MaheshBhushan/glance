@@ -22,7 +22,7 @@ EPILOG = """examples:
   grim - | glance -                  image bytes from a pipe
   glance --json photo.jpg | jq .things
 
-Everything runs on this machine. The first photo downloads the picture model (275 MB)."""
+Everything runs on this machine. The first photo downloads the picture model (370 MB)."""
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:

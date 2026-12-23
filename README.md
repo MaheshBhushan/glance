@@ -49,14 +49,14 @@ uv tool install .
 ```
 
 Everything runs on the CPU of this machine; no image leaves it. The first photo
-downloads the picture model (275 MB) into the Hugging Face cache.
+downloads the picture model (370 MB) into the Hugging Face cache.
 
 ## How it works
 
 | Part | File | Engine |
 |---|---|---|
-| Text | `ocr.py` | RapidOCR with PP-OCRv6 |
-| Description and objects | `vision.py` | Florence-2 base, quantized, on ONNX Runtime |
+| Text | `ocr.py` | RapidOCR with PP-OCRv6, one line per core |
+| Description and objects | `vision.py` | Florence-2 base on OpenVINO and ONNX Runtime |
 | Borders, coloured areas, strokes | `shapes.py` | OpenCV |
 | Redrawn image | `screen.py` | NumPy |
 | Report, `-t` layout, map | `render.py` | plain Python |
