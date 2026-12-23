@@ -4,7 +4,7 @@ Turns an image into plain text, so an LLM or agent without vision can work with 
 
 ```bash
 glance                        # wait for Ctrl+V, read the pasted image, repeat
-glance photo.jpg              # the image redrawn, colours, objects, description
+glance photo.jpg              # the image redrawn, colours, and objects in a photo
 glance -t screenshot.png      # only the text, placed as in the image
 glance --clipboard            # the image you just copied
 grim - | glance -             # image bytes from a pipe
@@ -48,7 +48,7 @@ objects (percent of width from the left, percent of height from the top):
 uv tool install .
 ```
 
-Everything runs on the CPU of this machine; no image leaves it. The first run without `-t`
+Everything runs on the CPU of this machine; no image leaves it. The first photo
 downloads the picture model (275 MB) into the Hugging Face cache.
 
 ## How it works
@@ -64,6 +64,7 @@ downloads the picture model (275 MB) into the Hugging Face cache.
 ## Limits
 
 - The description comes from a small model and can be wrong, most often on screenshots and documents.
+  Those skip it unless you add `--describe`.
 - The grid is as coarse as the text: shapes smaller than about two letters turn into a few dots.
 - Only screenshots, diagrams and documents with five or more lines of text get their borders
   redrawn. In other photos the objects and a map stand in for them.

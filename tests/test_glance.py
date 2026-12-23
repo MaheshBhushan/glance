@@ -241,7 +241,8 @@ def test_colours_of_bars_and_text_are_reported():
 
 def test_photo_without_text_gets_no_false_borders():
     noise = Image.effect_noise((400, 300), 60).convert("RGB")
-    g = redrawn(noise)
+    g = Glance("x", 400, 300)
+    assert cli.redraw(g, noise, color=False) is True
     assert g.borders == [] and g.screen == ""
 
 
@@ -250,3 +251,23 @@ def test_colour_screen_shows_the_picture():
     g = Glance("x", 400, 200)
     cli.redraw(g, image, color=True)
     assert "\x1b[38;2;26;115;232;48;2;26;115;232m" in g.screen
+
+
+def test_picture_model_is_left_out_for_screenshots(tmp_path, capsys, monkeypatch):
+    def refuse(*_):
+        raise AssertionError("the picture model must not load")
+
+    monkeypatch.setattr("glance.vision.Florence", refuse)
+    path = tmp_path / "shot.png"
+    picture([(40, 40, "Settings")]).save(path)
+    assert cli.main(["-q", str(path)]) == 0
+    assert "Settings" in capsys.readouterr().out
+    with pytest.raises(AssertionError, match="must not load"):
+        cli.main(["-q", "--describe", str(path)])
+
+
+def test_borders_of_a_large_photo_keep_image_coordinates():
+    image = Image.effect_noise((3200, 2400), 8).convert("RGB")
+    ImageDraw.Draw(image).line((400, 1200, 2800, 1200), fill="black", width=12)
+    g = redrawn(image, [line(f"text {i}", 600, 200 + 100 * i, char=40, height=60) for i in range(6)])
+    assert any(abs(s.y0 - 1200) < 15 and s.x0 < 450 and s.x1 > 2750 for s in g.borders)

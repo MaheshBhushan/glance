@@ -26,6 +26,9 @@ class Box:
     def cy(self) -> float:
         return (self.y0 + self.y1) / 2
 
+    def scaled(self, by: float) -> "Box":
+        return Box(self.x0 * by, self.y0 * by, self.x1 * by, self.y1 * by)
+
     def overlap(self, other: "Box") -> float:
         """Intersection over union, 0..1."""
         w = min(self.x1, other.x1) - max(self.x0, other.x0)

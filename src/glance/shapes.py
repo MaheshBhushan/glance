@@ -1,6 +1,7 @@
 """Find what is drawn in an image besides text: straight borders, coloured areas, remaining strokes."""
 
 import math
+from dataclasses import replace
 from statistics import median
 
 import cv2
@@ -17,6 +18,16 @@ def char_width(lines: list[Line], width: int) -> float:
     if not lines:
         return width / 100
     return max(1.0, median(w for line in lines for w in [line.box.width / len(line.text)] * len(line.text)))
+
+
+def shrink(pixels: np.ndarray, lines: list[Line], side: int) -> tuple[np.ndarray, list[Line], float]:
+    """Reduce a photo to at most `side` pixels, with its text boxes. Returns the scale used."""
+    height, width = pixels.shape[:2]
+    scale = side / max(height, width)
+    if scale >= 1:
+        return pixels, lines, 1.0
+    small = cv2.resize(pixels, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA)
+    return small, [replace(t, box=t.box.scaled(scale)) for t in lines], scale
 
 
 def level(pixels: np.ndarray, lines: list[Line]) -> tuple[np.ndarray, list[Line]]:
@@ -45,10 +56,11 @@ def level(pixels: np.ndarray, lines: list[Line]) -> tuple[np.ndarray, list[Line]
 
 def is_flat(pixels: np.ndarray) -> bool:
     """True for screenshots, diagrams and charts: most neighbouring pixels are equal, unlike in a photo."""
-    p = pixels.astype(np.int16)
-    same = (np.abs(p[1:, 1:] - p[:-1, 1:]).max(axis=2) <= 2) & (
-        np.abs(p[1:, 1:] - p[1:, :-1]).max(axis=2) <= 2
-    )
+    rows = len(pixels) - len(pixels) % 2
+    upper, lower = (pixels[i:rows:8].astype(np.int16) for i in (0, 1))  # every eighth row is a fair sample
+    lower = lower[: len(upper)]
+    upper = upper[: len(lower)]
+    same = (np.abs(lower - upper)[:, 1:].max(axis=2) <= 2) & (np.abs(np.diff(lower, axis=1)).max(axis=2) <= 2)
     return float(same.mean()) > 0.6
 
 

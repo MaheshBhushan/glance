@@ -12,17 +12,17 @@ from collections.abc import Iterable
 from PIL import Image, ImageOps
 
 from . import paste
-from .model import Glance
+from .model import Glance, Segment
 
 EPILOG = """examples:
   glance                             wait for Ctrl+V, read the pasted image, repeat
-  glance photo.jpg                   everything: the image redrawn, colours, objects, description
+  glance photo.jpg                   everything: the image redrawn, colours, and objects in a photo
   glance -t screenshot.png           only the text, in its layout (no picture model)
   glance --clipboard                 the image you just copied
   grim - | glance -                  image bytes from a pipe
   glance --json photo.jpg | jq .things
 
-Everything runs on this machine. The first run without -t downloads the picture model (275 MB)."""
+Everything runs on this machine. The first photo downloads the picture model (275 MB)."""
 
 
 def parse_args(argv: list[str] | None) -> argparse.Namespace:
@@ -35,6 +35,11 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     p.add_argument("images", nargs="*", metavar="IMAGE", help="image file, or - for stdin")
     p.add_argument("--clipboard", action="store_true", help="read the image on the clipboard")
     p.add_argument("-t", "--text", action="store_true", help="print only the text, in its layout")
+    p.add_argument(
+        "--describe",
+        action="store_true",
+        help="run the picture model on screenshots and documents too; photos always get it",
+    )
     p.add_argument("--json", action="store_true", help="print one JSON object per image, one per line")
     p.add_argument(
         "--rotate", type=int, choices=(90, 180, 270), default=0, help="turn a sideways image clockwise first"
@@ -69,34 +74,42 @@ def load(source: str, rotate: int) -> Image.Image:
     return image.rotate(-rotate, expand=True) if rotate else image
 
 
-def redraw(g: Glance, image: Image.Image, color: bool) -> None:
-    """Fill in the borders, areas, text colours and the redrawn screen."""
+def redraw(g: Glance, image: Image.Image, color: bool) -> bool:
+    """Fill in the borders, areas, text colours and the redrawn screen.
+
+    Returns True for an ordinary photo, which borders cannot describe.
+    """
     import numpy as np
 
     from . import screen, shapes
     from .color import NAMES, nearest
 
-    pixels, lines = shapes.level(np.asarray(image), g.lines)
-    char = shapes.char_width(lines, pixels.shape[1])
+    pixels, lines, scale = np.asarray(image), g.lines, 1.0
     flat = shapes.is_flat(pixels)
+    if not flat:
+        pixels, lines, scale = shapes.shrink(pixels, lines, 1600)
+    pixels, lines = shapes.level(pixels, lines)
+    char = shapes.char_width(lines, pixels.shape[1])
     # Walls, shelves and shadows in an ordinary photo would all count as borders.
     document = len(lines) >= 5
-    strokes = None
+    borders, strokes = [], None
     if flat or document:
-        g.borders, strokes = shapes.borders(pixels, lines, char, flat)
+        borders, strokes = shapes.borders(pixels, lines, char, flat)
+        g.borders = [Segment(*(v / scale for v in (s.x0, s.y0, s.x1, s.y1))) for s in borders]
     inks = [shapes.text_colors(pixels, line) for line in lines]
     if flat:
         g.areas = shapes.areas(pixels, char)
         g.text_colors = [" on ".join(NAMES[i] for i in nearest(np.stack(pair))) for pair in inks]
-    if not (flat or document or color):
-        return
+    photo = not (flat or document)
+    if photo and not color:
+        return True
     columns = shutil.get_terminal_size().columns if color else screen.MAX_COLUMNS
     drawn = screen.draw(
-        lines, g.borders, strokes if flat else None, (pixels.shape[1], pixels.shape[0]), char, columns
+        lines, borders, strokes if flat else None, (pixels.shape[1], pixels.shape[0]), char, columns
     )
     if not color:
         g.screen = drawn.plain()
-        return
+        return photo
     # Without automatic wrapping a screen wider than the terminal is cut off instead of falling apart.
     g.screen = f"\x1b[?7l{screen.colored(drawn, pixels, lines, inks, flat)}\x1b[?7h"
     needed = drawn.cells.shape[1]
@@ -106,6 +119,7 @@ def redraw(g: Glance, image: Image.Image, color: bool) -> None:
             "widen it, shrink its font, or use: glance --color always IMAGE | less -RS",
             file=sys.stderr,
         )
+    return photo
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -146,12 +160,13 @@ def run(args: argparse.Namespace, sources: Iterable[str]) -> int:
         if args.text and not args.json and (doubtful := render.uncertain(g.lines)):
             print(f"glance: {name}: {doubtful}", file=sys.stderr)
         if not args.text:
-            if florence is None:
-                from .vision import Florence
+            photo = redraw(g, image, in_color)
+            if photo or args.describe:
+                if florence is None:
+                    from .vision import Florence
 
-                florence = Florence()
-            g.caption, g.things = florence.look(image)
-            redraw(g, image, in_color)
+                    florence = Florence()
+                g.caption, g.things = florence.look(image)
 
         if args.json:
             print(json.dumps(render.as_dict(g), ensure_ascii=False), flush=True)
