@@ -8,7 +8,7 @@ import time
 from collections.abc import Iterable
 from pathlib import Path
 
-from . import cache
+from . import cache, server
 
 CLIPBOARD = "clipboard"
 
@@ -38,6 +38,18 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
         action="store_true",
         help="run the picture model on screenshots and documents too; photos always get it",
     )
+    p.add_argument(
+        "--brief",
+        action="store_true",
+        help="the text, or one sentence about an image with little text; the fastest full answer",
+    )
+    p.add_argument(
+        "--warm",
+        action="store_true",
+        help="use a background process that keeps the engines loaded; it ends after 5 idle minutes",
+    )
+    p.add_argument("--later", action="store_true", help="with --warm: let other requests go first")
+    p.add_argument("--serve", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--json", action="store_true", help="print one JSON object per image, one per line")
     p.add_argument(
         "--rotate", type=int, choices=(90, 180, 270), default=0, help="turn a sideways image clockwise first"
@@ -53,6 +65,10 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     args = p.parse_args(argv)
     if args.images and args.clipboard:
         p.error("give image files or --clipboard, not both")
+    if args.brief and (args.text or args.describe):
+        p.error("--brief cannot be combined with --text or --describe")
+    if args.serve:
+        return args
     if not (args.images or args.clipboard or sys.stdin.isatty()):
         p.error("give image files, - or --clipboard")
     return args
@@ -61,6 +77,9 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
+        if args.serve:
+            server.serve()
+            return 0
         if args.images or args.clipboard:
             return run(args, args.images or [CLIPBOARD])
         return prompt(args)
@@ -90,6 +109,11 @@ def read(source: str) -> bytes:
     return sys.stdin.buffer.read() if source == "-" else Path(source).read_bytes()
 
 
+def options(args: argparse.Namespace) -> tuple:
+    """The arguments that change an answer."""
+    return args.text, args.brief, args.json, args.describe, args.rotate
+
+
 def run(args: argparse.Namespace, sources: Iterable[str], looker=None) -> int:
     in_color = not args.json and (
         args.color == "always"
@@ -98,13 +122,16 @@ def run(args: argparse.Namespace, sources: Iterable[str], looker=None) -> int:
     # Only a coloured screen is fitted to the terminal.
     columns = shutil.get_terminal_size().columns if in_color else None
     failed = False
+    warm = server.Client(args, columns) if args.warm and args.images else None
     for n, source in enumerate(sources):
         start = time.perf_counter()
         name = "stdin" if source == "-" else source
         try:
-            data = read(source)
-            key = cache.key(data, name, args.text, args.json, args.describe, args.rotate, columns)
-            answer = None if args.fresh else cache.get(key)
+            answer = warm.answer(source) if warm and source != "-" else None
+            if answer is None:
+                data = read(source)
+                key = cache.key(data, name, *options(args), columns)
+                answer = None if args.fresh else cache.get(key)
             if answer is None:
                 # Importing the engines takes longer than a remembered answer does.
                 if looker is None:

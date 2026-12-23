@@ -21,11 +21,14 @@ GRAPHS = ("embed_tokens", "encoder_model", "decoder_model_merged")
 FILES = ["tokenizer.json", VISION, *(f"onnx/{g}_int8.onnx" for g in GRAPHS)]
 
 SIDE = 768
+# Four times faster and right about the scene, but it miscounts. Sizes between the two give nonsense.
+BRIEF_SIDE = 384
 MEAN = np.array([0.485, 0.456, 0.406], np.float32)
 STD = np.array([0.229, 0.224, 0.225], np.float32)
 LAYERS, HEADS, HEAD_DIM = 6, 12, 64
 BOS, EOS, DECODER_START = 0, 2, 2
 
+BRIEF = "What does the image describe?"
 CAPTION = "Describe with a paragraph what is shown in the image."
 OBJECTS = "Locate the objects with category name in the image."
 
@@ -52,12 +55,12 @@ def model_dir() -> Path:
     return cached_model() or _snapshot(False)
 
 
-def compile_vision(path: Path):
+def compile_vision(path: Path, side: int):
     import openvino
 
     core = openvino.Core()
     graph = core.read_model(path)
-    graph.reshape([1, 3, SIDE, SIDE])
+    graph.reshape([1, 3, side, side])
     return core.compile_model(graph, "CPU", {"PERFORMANCE_HINT": "LATENCY"})
 
 
@@ -84,10 +87,10 @@ def banned_tokens(ids: list[int], n: int = 3) -> list[int]:
 class Florence:
     """The loaded model. Loading takes over a second, so reuse one instance for many images."""
 
-    def __init__(self, path: Path | None = None):
+    def __init__(self, side: int = SIDE):
         from tokenizers import Tokenizer
 
-        path = path or model_dir()
+        path = model_dir()
         opts = ort.SessionOptions()
         opts.log_severity_level = 3
 
@@ -98,9 +101,9 @@ class Florence:
 
         # Loading is mostly single-threaded, so the parts load side by side.
         self.pool = ThreadPoolExecutor(4)
-        vision = self.pool.submit(compile_vision, path / VISION)
+        vision = self.pool.submit(compile_vision, path / VISION, side)
         self.embed, self.encoder, self.decoder = self.pool.map(session, GRAPHS)
-        self.vision = vision.result()
+        self.path, self.visions = path / VISION, {side: vision.result()}
         self.tokenizer = Tokenizer.from_file(path / "tokenizer.json").compile()
 
     def look(self, image: Image.Image) -> tuple[str, list[Thing]]:
@@ -112,11 +115,17 @@ class Florence:
         # A "poster" or "screenshot" that fills the frame is the image itself.
         return caption, [t for t in things if t.box.area < 0.95 * image.width * image.height]
 
-    def encode_image(self, image: Image.Image) -> np.ndarray:
+    def brief(self, image: Image.Image) -> str:
+        """Return one sentence, in about a fifth of the time `look` takes."""
+        return self.generate(self.encode_image(image, BRIEF_SIDE), BRIEF, 64)
+
+    def encode_image(self, image: Image.Image, side: int = SIDE) -> np.ndarray:
+        if side not in self.visions:
+            self.visions[side] = compile_vision(self.path, side)
         # The model expects a square; stretching keeps every position a plain fraction of the image.
-        pixels = np.asarray(image.resize((SIDE, SIDE), Image.Resampling.BICUBIC), np.float32) / 255
+        pixels = np.asarray(image.resize((side, side), Image.Resampling.BICUBIC), np.float32) / 255
         pixels = ((pixels - MEAN) / STD).transpose(2, 0, 1)[None]
-        return self.vision([pixels])[0]
+        return self.visions[side]([pixels])[0]
 
     def generate(self, features: np.ndarray, prompt: str, max_tokens: int) -> str:
         ids = np.array([self.tokenizer.encode(prompt).ids], np.int64)

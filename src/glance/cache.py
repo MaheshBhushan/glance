@@ -19,7 +19,7 @@ def folder() -> Path | None:
 
 def key(image: bytes, *options: object) -> str:
     # Any change to the program must retire the old answers.
-    program = [(f.name, f.stat().st_size, f.stat().st_mtime_ns) for f in os.scandir(Path(__file__).parent)]
+    program = [(f.name, f.stat().st_size, f.stat().st_mtime_ns) for f in Path(__file__).parent.glob("*.py")]
     digest = sha256(json.dumps([sorted(program), options]).encode())
     digest.update(image)
     return digest.hexdigest()

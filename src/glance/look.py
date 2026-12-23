@@ -14,6 +14,8 @@ from .color import NAMES, nearest
 from .model import Glance, Segment
 from .ocr import Reader, sideways
 
+FEW_LINES = 5  # an image with less text than this is a picture first
+
 
 def decode(data: bytes, rotate: int) -> Image.Image:
     with Image.open(io.BytesIO(data)) as opened:
@@ -39,7 +41,7 @@ def redraw(g: Glance, image: Image.Image, columns: int | None) -> tuple[bool, st
     pixels, lines = shapes.level(pixels, lines)
     char = shapes.char_width(lines, pixels.shape[1])
     # Walls, shelves and shadows in an ordinary photo would all count as borders.
-    document = len(lines) >= 5
+    document = len(lines) >= FEW_LINES
     borders, strokes = [], None
     if flat or document:
         borders, strokes = shapes.borders(pixels, lines, char, flat)
@@ -78,33 +80,32 @@ class Looker:
 
     def __init__(self) -> None:
         self._lock = RLock()
+        self._florence = None
 
     @cached_property
     def _reader(self) -> Reader:
         return Reader()
 
-    @cached_property
-    def _florence(self):
-        from .vision import Florence
-
-        return Florence()
-
     def reader(self) -> Reader:
         with self._lock:
             return self._reader
 
-    def florence(self):
+    def florence(self, brief: bool = False):
         with self._lock:
+            if self._florence is None:
+                from .vision import BRIEF_SIDE, SIDE, Florence
+
+                self._florence = Florence(BRIEF_SIDE if brief else SIDE)
             return self._florence
 
-    def warm(self, pictures: bool) -> None:
+    def warm(self, pictures: bool, brief: bool = False) -> None:
         """Load ahead of the first image, but never start a download the user did not cause."""
         self.reader()
         if pictures:
             from .vision import cached_model
 
             if cached_model():
-                self.florence()
+                self.florence(brief)
 
     def answer(self, data: bytes, name: str, args: Namespace, columns: int | None) -> tuple[str, str]:
         """Return the text for stdout and the notes for stderr."""
@@ -121,7 +122,10 @@ class Looker:
             notes.append(f"glance: {name}: text looks sideways, try --rotate 90 or --rotate 270")
         if args.text and not args.json and (doubtful := render.uncertain(g.lines)):
             notes.append(f"glance: {name}: {doubtful}")
-        if not args.text:
+        if args.brief:
+            if len(g.lines) < FEW_LINES:
+                g.caption = self.florence(brief=True).brief(image)
+        elif not args.text:
             photo, note = redraw(g, image, columns)
             if note:
                 notes.append(note)

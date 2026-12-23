@@ -66,6 +66,12 @@ Median times on a four-core laptop (Intel i5-1135G7) that was also doing other w
 Answers to the last 200 images are kept in `$XDG_RUNTIME_DIR/glance`, which is memory that only you
 can read and that empties at logout. `--fresh` looks again.
 
+`--brief` skips the redrawn image and the object list: it prints the text, or one sentence about an
+image with fewer than five lines of text. That sentence comes from a smaller input than the normal
+description: it takes a quarter of the time and miscounts more often. `--warm` keeps the engines loaded in a background process,
+which saves about 4 seconds per command. That process listens on a socket only you can open and ends after 5
+idle minutes. `--later` lets other `--warm` requests go first and runs at low priority.
+
 ## How it works
 
 | Part | File | Engine |
@@ -76,6 +82,7 @@ can read and that empties at logout. `--fresh` looks again.
 | Redrawn image | `screen.py` | NumPy |
 | Order of work for one image | `look.py` | Pillow |
 | Remembered answers | `cache.py` | plain Python |
+| Background process | `server.py` | plain Python |
 | Report, `-t` layout, map | `render.py` | plain Python |
 
 ## Limits
