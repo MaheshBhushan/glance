@@ -1,0 +1,153 @@
+import io
+import json
+import math
+
+import pytest
+from PIL import Image, ImageDraw, ImageFont
+
+from glance import cli
+from glance.model import Box, Glance, Line, Thing
+from glance.ocr import OVERLAP, SIDE, merge, plan, sideways
+from glance.render import as_text, layout, object_map
+from glance.vision import banned_tokens, parse_located
+
+
+def line(text, x, y, char=10, height=20, angle=0.0):
+    return Line(text, Box(x, y, x + char * len(text), y + height), 1.0, angle)
+
+
+def picture(rows, size=(700, 300)):
+    image = Image.new("RGB", size, "white")
+    draw = ImageDraw.Draw(image)
+    for x, y, text in rows:
+        draw.text((x, y), text, font=ImageFont.load_default(26), fill="black")
+    return image
+
+
+def test_table_columns_line_up_whatever_order_the_engine_returns():
+    out = layout(
+        [line("9.50", 300, 42), line("Item", 0, 0), line("Coffee", 0, 40), line("Price", 300, 2)]
+    ).split("\n")
+    assert out[0].split() == ["Item", "Price"]
+    assert out[-1].split() == ["Coffee", "9.50"]
+    assert out[0].index("Price") == out[-1].index("9.50")
+
+
+def test_large_gap_becomes_one_blank_line():
+    assert (
+        layout([line("a b c", 0, 0), line("d e f", 0, 25), line("g h i", 0, 300)]) == "a b c\nd e f\n\ng h i"
+    )
+
+
+def test_wide_text_never_overwrites_its_neighbour():
+    out = layout(
+        [line("HEADLINE", 0, 0, char=2), line("next", 20, 0, char=20), line("x" * 30, 0, 60, char=20)]
+    )
+    assert out.split("\n")[0] == "HEADLINE  next"
+
+
+def test_tilted_page_keeps_its_rows():
+    slope = math.radians(8)
+    lines = []
+    for row in range(4):
+        for column in range(3):
+            x, y = column * 300 + 30, row * 30
+            cx, cy = x * math.cos(slope) - y * math.sin(slope), x * math.sin(slope) + y * math.cos(slope)
+            lines.append(Line(f"r{row}c{column}ab", Box(cx - 30, cy - 14, cx + 30, cy + 14), 1.0, slope))
+    rows = [r.split() for r in layout(lines).split("\n") if r]
+    assert rows == [[f"r{r}c{c}ab" for c in range(3)] for r in range(4)]
+
+
+def test_strips_cover_a_long_screenshot_at_full_width():
+    scale, strips = plan(1000, 12000)
+    assert scale == 1
+    assert strips[0][0] == 0 and strips[-1][1] == 12000
+    assert all(a[1] - b[0] == OVERLAP for a, b in zip(strips, strips[1:], strict=False))
+    assert plan(3840, 2160) == (SIDE / 3840, [(0, 1440)])
+
+
+def test_line_read_by_two_strips_is_kept_once():
+    first, again, below = line("same", 0, 100), line("same", 1, 101), line("same", 0, 130)
+    assert merge([first], [again, below]) == [first, below]
+
+
+def test_sideways_needs_a_majority_of_upright_words():
+    upright = Line("Total", Box(0, 0, 20, 100), 1.0)
+    assert sideways([upright, upright, line("ok then", 0, 0)])
+    assert not sideways([upright, line("ok then", 0, 0), line("fine", 0, 40)])
+    assert not sideways([])
+
+
+def test_parse_located_reads_several_boxes_per_label():
+    text = "cat<loc_0><loc_100><loc_500><loc_900><loc_500><loc_0><loc_999><loc_700>"
+    text += "tv set<loc_1><loc_2><loc_3><loc_4>"
+    things = parse_located(text, 1000, 500)
+    assert [t.label for t in things] == ["cat", "cat", "tv set"]
+    assert things[0].box == Box(0, 50, 500, 450)
+    assert parse_located("No object detected.", 10, 10) == []
+
+
+def test_banned_tokens_blocks_a_repeated_trigram():
+    assert banned_tokens([1, 2, 3, 1, 2]) == [3]
+    assert banned_tokens([1, 2, 3, 4]) == []
+
+
+def test_map_survives_objects_on_the_border_and_specks():
+    things = [Thing("all", Box(0, 0, 100, 100)), Thing("speck", Box(99.9, 99.9, 100, 100))]
+    rows = object_map(things, 100, 100).split("\n")
+    assert len({len(r) for r in rows}) == 1
+    assert "a" in rows[1] and "b" in rows[-2]
+
+
+def test_image_without_text_or_objects_says_so():
+    assert "text: none found" in as_text(Glance("x.png", 10, 10))
+
+
+def test_text_mode_reads_a_real_image(tmp_path, capsys):
+    path = tmp_path / "bill.png"
+    picture([(40, 40, "Coffee"), (400, 40, "9.50"), (40, 100, "Total"), (400, 100, "12.75")]).save(path)
+    assert cli.main(["-t", "-q", str(path)]) == 0
+    out = capsys.readouterr().out
+    assert [row.split() for row in out.splitlines() if row] == [["Coffee", "9.50"], ["Total", "12.75"]]
+
+
+def test_long_screenshot_loses_and_repeats_nothing(tmp_path, capsys):
+    rows = [(30, 20 + i * 60, f"Message number {i:03}") for i in range(100)]
+    path = tmp_path / "chat.png"
+    picture(rows, (600, 6050)).save(path)
+    cli.main(["-t", "-q", "--json", str(path)])
+    found = [entry["text"] for entry in json.loads(capsys.readouterr().out)["lines"]]
+    assert sorted(found) == [text for _, _, text in rows]
+
+
+def test_one_bad_file_does_not_stop_the_rest(tmp_path, capsys):
+    good, bad = tmp_path / "good.png", tmp_path / "bad.png"
+    picture([(40, 40, "Still here")]).save(good)
+    bad.write_text("not an image")
+    assert cli.main(["-t", str(bad), str(good)]) == 1
+    captured = capsys.readouterr()
+    assert "Still here" in captured.out and "bad.png" in captured.err
+
+
+def test_phone_photo_orientation_is_applied(tmp_path):
+    exif = Image.Exif()
+    exif[274] = 6
+    path = tmp_path / "phone.jpg"
+    Image.new("RGB", (40, 20)).save(path, exif=exif)
+    assert cli.load(str(path), 0).size == (20, 40)
+    assert cli.load(str(path), 90).size == (40, 20)
+
+
+def test_transparent_pixels_become_white(monkeypatch):
+    buffer = io.BytesIO()
+    Image.new("RGBA", (4, 4), (0, 0, 0, 0)).save(buffer, "PNG")
+    buffer.seek(0)
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(buffer))
+    assert cli.load("-", 0).getpixel((0, 0)) == (255, 255, 255)
+
+
+@pytest.mark.parametrize("argv", [[], ["a.png", "--clipboard"], ["--bogus"]])
+def test_bad_arguments_fail_before_any_work(argv):
+    with pytest.raises(SystemExit) as stop:
+        cli.main(argv)
+    assert stop.value.code == 2

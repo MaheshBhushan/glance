@@ -1,0 +1,30 @@
+[project]
+name = "glance"
+version = "0.1.0"
+description = "Turn an image into plain text that an LLM or agent can read"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "huggingface-hub>=0.30",
+    "numpy>=2",
+    "onnxruntime>=1.23",
+    "pillow>=11",
+    "rapidocr>=3.10,<4",
+    "tokenizers>=1,<2",
+]
+
+[project.scripts]
+glance = "glance.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.12"]
+
+[tool.ruff]
+line-length = 110
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
