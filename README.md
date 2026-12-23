@@ -4,23 +4,34 @@ Turns an image into plain text, so an LLM or agent without vision can work with 
 
 ```bash
 glance                        # wait for Ctrl+V, read the pasted image, repeat
-glance photo.jpg              # description, text, objects with positions, map
+glance photo.jpg              # the image redrawn, colours, objects, description
 glance -t screenshot.png      # only the text, placed as in the image
 glance --clipboard            # the image you just copied
 grim - | glance -             # image bytes from a pipe
 glance --json photo.jpg       # everything as JSON, boxes in pixels
 ```
 
-A receipt becomes:
+A screenshot is redrawn with its borders, text and shapes in place:
 
 ```
-                 Bäckerei Müller
-                  Straße 12, 94469 Deggendorf
+┌───────────────────────────────────┐   ┌────────────┬─────────┬───────┐
+│Sign in                            │   │Item        │Qty      │Price  │
+│ ┌───────────────────────────────┐ │   ├────────────┼─────────┼───────┤
+│ │you@example.com                │ │   │Coffee      │2        │7,00   │
+│ └───────────────────────────────┘ │   ├────────────┼─────────┼───────┤
+│Wrong password                     │   │Bread       │1        │3,95   │
+│ ┌─────────────┐                   │   └────────────┴─────────┴───────┘
+│ │  Continue   │                   │
+│ └─────────────┘                   │
+└───────────────────────────────────┘
 
-Artikel                      Menge            Preis
-Brötchen                     4                2,40 €
-Käsekuchen                   1                3,95 €
+text colors (the rest is black on white):
+  red on white: "Wrong password"
+  white on blue: "Continue"
 ```
+
+Icons, curves and arrows appear as braille dots. On a terminal the same screen is drawn in the
+image's own colours; a pipe gets plain characters (`--color` overrides this).
 
 A photo becomes a description, a list of objects and a map:
 
@@ -46,12 +57,16 @@ downloads the picture model (275 MB) into the Hugging Face cache.
 |---|---|---|
 | Text | `ocr.py` | RapidOCR with PP-OCRv6 |
 | Description and objects | `vision.py` | Florence-2 base, quantized, on ONNX Runtime |
-| Text layout and map | `render.py` | plain Python |
+| Borders, coloured areas, strokes | `shapes.py` | OpenCV |
+| Redrawn image | `screen.py` | NumPy |
+| Report, `-t` layout, map | `render.py` | plain Python |
 
 ## Limits
 
 - The description comes from a small model and can be wrong, most often on screenshots and documents.
-- Charts and diagrams yield their labels, not their bars, lines or arrows.
+- The grid is as coarse as the text: shapes smaller than about two letters turn into a few dots.
+- Only screenshots, diagrams and documents with five or more lines of text get their borders
+  redrawn. In other photos the objects and a map stand in for them.
 - Images turned by 90 or 180 degrees need `--rotate`, unless the camera recorded the orientation.
 
 ## Development

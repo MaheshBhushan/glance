@@ -8,6 +8,7 @@ dependencies = [
     "huggingface-hub>=0.30",
     "numpy>=2",
     "onnxruntime>=1.23",
+    "opencv-python>=4.10",
     "pillow>=11",
     "rapidocr>=3.10,<4",
     "tokenizers>=1,<2",

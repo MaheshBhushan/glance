@@ -3,6 +3,8 @@
 import argparse
 import io
 import json
+import os
+import shutil
 import sys
 import time
 from collections.abc import Iterable
@@ -14,7 +16,7 @@ from .model import Glance
 
 EPILOG = """examples:
   glance                             wait for Ctrl+V, read the pasted image, repeat
-  glance photo.jpg                   everything: description, text, objects, map
+  glance photo.jpg                   everything: the image redrawn, colours, objects, description
   glance -t screenshot.png           only the text, in its layout (no picture model)
   glance --clipboard                 the image you just copied
   grim - | glance -                  image bytes from a pipe
@@ -36,6 +38,12 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     p.add_argument("--json", action="store_true", help="print one JSON object per image, one per line")
     p.add_argument(
         "--rotate", type=int, choices=(90, 180, 270), default=0, help="turn a sideways image clockwise first"
+    )
+    p.add_argument(
+        "--color",
+        choices=("auto", "always", "never"),
+        default="auto",
+        help="redraw the image in colour; auto does so on a terminal, not in a pipe",
     )
     p.add_argument("-q", "--quiet", action="store_true", help="no timing on stderr")
     args = p.parse_args(argv)
@@ -61,6 +69,45 @@ def load(source: str, rotate: int) -> Image.Image:
     return image.rotate(-rotate, expand=True) if rotate else image
 
 
+def redraw(g: Glance, image: Image.Image, color: bool) -> None:
+    """Fill in the borders, areas, text colours and the redrawn screen."""
+    import numpy as np
+
+    from . import screen, shapes
+    from .color import NAMES, nearest
+
+    pixels, lines = shapes.level(np.asarray(image), g.lines)
+    char = shapes.char_width(lines, pixels.shape[1])
+    flat = shapes.is_flat(pixels)
+    # Walls, shelves and shadows in an ordinary photo would all count as borders.
+    document = len(lines) >= 5
+    strokes = None
+    if flat or document:
+        g.borders, strokes = shapes.borders(pixels, lines, char, flat)
+    inks = [shapes.text_colors(pixels, line) for line in lines]
+    if flat:
+        g.areas = shapes.areas(pixels, char)
+        g.text_colors = [" on ".join(NAMES[i] for i in nearest(np.stack(pair))) for pair in inks]
+    if not (flat or document or color):
+        return
+    columns = shutil.get_terminal_size().columns if color else screen.MAX_COLUMNS
+    drawn = screen.draw(
+        lines, g.borders, strokes if flat else None, (pixels.shape[1], pixels.shape[0]), char, columns
+    )
+    if not color:
+        g.screen = drawn.plain()
+        return
+    # Without automatic wrapping a screen wider than the terminal is cut off instead of falling apart.
+    g.screen = f"\x1b[?7l{screen.colored(drawn, pixels, lines, inks, flat)}\x1b[?7h"
+    needed = drawn.cells.shape[1]
+    if needed > columns:
+        print(
+            f"glance: {g.source}: the terminal shows {columns} of {needed} columns; "
+            "widen it, shrink its font, or use: glance --color always IMAGE | less -RS",
+            file=sys.stderr,
+        )
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     try:
@@ -76,6 +123,10 @@ def run(args: argparse.Namespace, sources: Iterable[str]) -> int:
     from . import color, render
     from .ocr import Reader, sideways
 
+    in_color = not args.json and (
+        args.color == "always"
+        or (args.color == "auto" and sys.stdout.isatty() and not os.environ.get("NO_COLOR"))
+    )
     reader = florence = None
     failed = False
     for n, source in enumerate(sources):
@@ -100,6 +151,7 @@ def run(args: argparse.Namespace, sources: Iterable[str]) -> int:
 
                 florence = Florence()
             g.caption, g.things = florence.look(image)
+            redraw(g, image, in_color)
 
         if args.json:
             print(json.dumps(render.as_dict(g), ensure_ascii=False), flush=True)

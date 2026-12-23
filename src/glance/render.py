@@ -1,13 +1,16 @@
 """Turn a Glance into text. Data in, string out, no IO."""
 
 import math
+from collections import Counter
 from dataclasses import asdict
 from statistics import median
 from string import ascii_letters
 
-from .model import Glance, Line, Thing
+from .model import Box, Glance, Line, Thing
 
 MAP_COLUMNS = 64
+MAX_LISTED = 40
+SCALE = "percent of width from the left, percent of height from the top"
 CELL_ASPECT = 2  # a terminal cell is about twice as tall as it is wide
 
 
@@ -97,26 +100,59 @@ def uncertain(lines: list[Line]) -> str:
     return "uncertain readings: " + ", ".join(doubtful) if doubtful else ""
 
 
+def styles(g: Glance) -> str:
+    """Text whose colours differ from the most common ones; colour often marks errors, links and buttons."""
+    weight: Counter[str] = Counter()
+    for line, style in zip(g.lines, g.text_colors, strict=True):
+        weight[style] += len(line.text)
+    usual = weight.most_common(1)[0][0]
+    rows = [f"text colors (the rest is {usual}):"]
+    for style in list(weight)[:MAX_LISTED]:
+        if style != usual:
+            texts = [t.text for t, s in zip(g.lines, g.text_colors, strict=True) if s == style]
+            more = f" and {len(texts) - 8} more" if len(texts) > 8 else ""
+            rows.append(f"  {style}: " + ", ".join(f'"{t[:60]}"' for t in texts[:8]) + more)
+    return "\n".join(rows) if len(rows) > 1 else ""
+
+
+def percent(box: Box, g: Glance) -> str:
+    x0, x1 = (round(100 * v / g.width) for v in (box.x0, box.x1))
+    y0, y1 = (round(100 * v / g.height) for v in (box.y0, box.y1))
+    return f"x {x0}-{x1}  y {y0}-{y1}"
+
+
 def as_text(g: Glance) -> str:
     colors = ", ".join(f"{name} {share:.0%}" for name, share in g.colors[:5] if share >= 0.03)
     parts = [f"image: {g.source} ({g.width}x{g.height} px)\ncolors: {colors}"]
     if g.caption:
-        parts.append(f"description (from a small model, can be wrong; trust the text section):\n{g.caption}")
+        parts.append(f"description (from a small model, can be wrong; trust the rest):\n{g.caption}")
+    if g.screen:
+        parts.append(
+            f"screen (the image redrawn: borders, text, and braille dots for other shapes):\n{g.screen}"
+        )
     if g.lines:
-        parts.append(f"text (placed as in the image):\n{layout(g.lines)}")
+        if not g.screen:
+            parts.append(f"text (placed as in the image):\n{layout(g.lines)}")
         if doubtful := uncertain(g.lines):
             parts.append(doubtful)
     else:
         parts.append("text: none found")
+    if g.text_colors and (colored := styles(g)):
+        parts.append(colored)
+    if g.areas:
+        rows = [f"filled areas ({SCALE}):"]
+        rows += [f"  {a.color}  {percent(a.box, g)}" for a in g.areas[:MAX_LISTED]]
+        if len(g.areas) > MAX_LISTED:
+            rows.append(f"  and {len(g.areas) - MAX_LISTED} smaller ones")
+        parts.append("\n".join(rows))
     if g.things:
         pad = max(len(t.label) for t in g.things)
-        rows = ["objects (percent of width from the left, percent of height from the top):"]
+        rows = [f"objects ({SCALE}):"]
         for i, t in enumerate(g.things):
-            x0, x1 = (round(100 * v / g.width) for v in (t.box.x0, t.box.x1))
-            y0, y1 = (round(100 * v / g.height) for v in (t.box.y0, t.box.y1))
-            rows.append(f"  {mark(i)} {t.label:<{pad}}  x {x0}-{x1}  y {y0}-{y1}")
+            rows.append(f"  {mark(i)} {t.label:<{pad}}  {percent(t.box, g)}")
         parts.append("\n".join(rows))
-        parts.append(f"map (letters are the objects above):\n{object_map(g.things, g.width, g.height)}")
+        if not g.borders:  # a drawn screen already shows where things are
+            parts.append(f"map (letters are the objects above):\n{object_map(g.things, g.width, g.height)}")
     return "\n\n".join(parts)
 
 

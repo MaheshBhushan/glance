@@ -183,3 +183,70 @@ def test_dropped_files_are_found_however_the_terminal_writes_them(tmp_path):
 
 def test_pasted_prose_names_no_file():
     assert paste.next_paste(keys(b"\x1b[200~it's just text\x1b[201~")) == []
+
+
+def redrawn(image, lines=()):
+    g = Glance("x", image.width, image.height, lines=list(lines))
+    cli.redraw(g, image, color=False)
+    return g
+
+
+def test_table_borders_meet_in_junctions():
+    image = Image.new("RGB", (400, 200), "white")
+    draw = ImageDraw.Draw(image)
+    for y in (20, 100, 180):
+        draw.line((20, y, 380, y), fill="#ccc")
+    for x in (20, 200, 380):
+        draw.line((x, 20, x, 180), fill="#ccc")
+    rows = redrawn(image).screen.split("\n")
+    corners = [[c for c in row if c not in " ─│"] for row in rows]
+    assert [c for c in corners if c] == [["┌", "┬", "┐"], ["├", "┼", "┤"], ["└", "┴", "┘"]]
+
+
+def test_long_text_stays_inside_its_box():
+    image = Image.new("RGB", (600, 200), "white")
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((20, 20, 200, 180), outline="black")
+    draw.rectangle((220, 20, 580, 180), outline="black")
+    narrow = Line("much narrower letters here", Box(30, 90, 190, 110), 1.0)
+    wide = Line("WIDE LETTERS", Box(230, 90, 570, 110), 1.0)
+    text = next(r for r in redrawn(image, [narrow, wide]).screen.split("\n") if "WIDE" in r)
+    cells = [c.strip() for c in text.split("│") if c.strip()]
+    assert cells == ["much narrower letters here", "WIDE LETTERS"]
+
+
+def test_circle_becomes_dots_not_a_box():
+    image = Image.new("RGB", (600, 400), "white")
+    ImageDraw.Draw(image).ellipse((200, 100, 400, 300), outline="black", width=3)
+    g = redrawn(image, [line("label", 20, 350)])
+    assert not set(g.screen) & set("─│┌┐└┘")
+    assert any("\u2800" < c <= "\u28ff" for c in g.screen)
+
+
+def test_colours_of_bars_and_text_are_reported():
+    image = picture([(300, 40, "Plain words here")], (700, 300))
+    draw = ImageDraw.Draw(image)
+    draw.rectangle((50, 100, 120, 280), fill="#d62728")
+    draw.text((300, 150), "Error", font=ImageFont.load_default(26), fill="#d02020")
+    lines = [
+        Line("Plain words here", Box(298, 40, 500, 72), 1.0),
+        Line("Error", Box(298, 150, 365, 182), 1.0),
+    ]
+    g = redrawn(image, lines)
+    assert [a.color for a in g.areas] == ["red"]
+    report = as_text(g)
+    assert 'red on white: "Error"' in report and "the rest is black on white" in report
+    assert "red  x 7-17  y 33-94" in report
+
+
+def test_photo_without_text_gets_no_false_borders():
+    noise = Image.effect_noise((400, 300), 60).convert("RGB")
+    g = redrawn(noise)
+    assert g.borders == [] and g.screen == ""
+
+
+def test_colour_screen_shows_the_picture():
+    image = Image.new("RGB", (400, 200), "#1a73e8")
+    g = Glance("x", 400, 200)
+    cli.redraw(g, image, color=True)
+    assert "\x1b[38;2;26;115;232;48;2;26;115;232m" in g.screen

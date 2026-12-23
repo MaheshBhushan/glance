@@ -53,6 +53,24 @@ class Thing:
     box: Box
 
 
+@dataclass(frozen=True, slots=True)
+class Segment:
+    """One straight border, horizontal or vertical."""
+
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+
+
+@dataclass(frozen=True, slots=True)
+class Area:
+    """One region filled with a single colour."""
+
+    color: str
+    box: Box
+
+
 @dataclass(slots=True)
 class Glance:
     source: str
@@ -62,3 +80,7 @@ class Glance:
     caption: str = ""
     things: list[Thing] = field(default_factory=list)
     colors: list[tuple[str, float]] = field(default_factory=list)
+    borders: list[Segment] = field(default_factory=list)
+    areas: list[Area] = field(default_factory=list)
+    text_colors: list[str] = field(default_factory=list)  # one per line, such as "white on blue"
+    screen: str = ""

@@ -1,5 +1,7 @@
 """Name the colours in an image."""
 
+from functools import cache
+
 import numpy as np
 from PIL import Image
 
@@ -31,9 +33,22 @@ def to_lab(rgb: np.ndarray) -> np.ndarray:
 PALETTE = to_lab(np.array(list(NAMED.values())))
 
 
+def nearest(pixels: np.ndarray) -> np.ndarray:
+    """Index into NAMES of the closest colour, for every pixel."""
+    # Rounding to 5 bits leaves 32768 possible colours, so a lookup table replaces the arithmetic.
+    p = (pixels >> 3).astype(np.int32)
+    return _table()[p[..., 0] << 10 | p[..., 1] << 5 | p[..., 2]]
+
+
+@cache
+def _table() -> np.ndarray:
+    n = np.arange(32768)
+    lab = to_lab(np.stack([n >> 10, n >> 5 & 31, n & 31], axis=-1) * 8 + 4)
+    return ((lab[:, None] - PALETTE[None]) ** 2).sum(axis=-1).argmin(axis=1).astype(np.uint8)
+
+
 def dominant(image: Image.Image) -> list[tuple[str, float]]:
     """Colour names with their share of the area, largest first."""
-    pixels = np.asarray(image.resize((96, 96), Image.Resampling.NEAREST)).reshape(-1, 3)
-    distance = ((to_lab(pixels)[:, None] - PALETTE[None]) ** 2).sum(axis=-1)
-    share = np.bincount(distance.argmin(axis=1), minlength=len(NAMES)) / len(pixels)
+    pixels = np.asarray(image.resize((96, 96), Image.Resampling.NEAREST))
+    share = np.bincount(nearest(pixels).ravel(), minlength=len(NAMES)) / (96 * 96)
     return [(NAMES[i], float(share[i])) for i in np.argsort(-share, kind="stable") if share[i] > 0]
