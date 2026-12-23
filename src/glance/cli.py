@@ -3,15 +3,17 @@
 import argparse
 import io
 import json
-import subprocess
 import sys
 import time
+from collections.abc import Iterable
 
 from PIL import Image, ImageOps
 
+from . import paste
 from .model import Glance
 
 EPILOG = """examples:
+  glance                             wait for Ctrl+V, read the pasted image, repeat
   glance photo.jpg                   everything: description, text, objects, map
   glance -t screenshot.png           only the text, in its layout (no picture model)
   glance --clipboard                 the image you just copied
@@ -37,17 +39,16 @@ def parse_args(argv: list[str] | None) -> argparse.Namespace:
     )
     p.add_argument("-q", "--quiet", action="store_true", help="no timing on stderr")
     args = p.parse_args(argv)
-    if bool(args.images) == args.clipboard:
+    if args.images and args.clipboard:
+        p.error("give image files or --clipboard, not both")
+    if not (args.images or args.clipboard or sys.stdin.isatty()):
         p.error("give image files, - or --clipboard")
     return args
 
 
 def load(source: str, rotate: int) -> Image.Image:
-    if source == "clipboard":
-        got = subprocess.run(["wl-paste", "--type", "image/png"], capture_output=True)
-        if got.returncode:
-            raise OSError("no image on the clipboard")
-        file = io.BytesIO(got.stdout)
+    if source == paste.CLIPBOARD:
+        file = paste.clipboard_image()
     else:
         file = io.BytesIO(sys.stdin.buffer.read()) if source == "-" else source
     with Image.open(file) as opened:
@@ -62,12 +63,21 @@ def load(source: str, rotate: int) -> Image.Image:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    try:
+        if args.images or args.clipboard:
+            return run(args, args.images or [paste.CLIPBOARD])
+        run(args, paste.pastes())
+        return 0
+    except KeyboardInterrupt:
+        return 130
+
+
+def run(args: argparse.Namespace, sources: Iterable[str]) -> int:
     from . import color, render
     from .ocr import Reader, sideways
 
     reader = florence = None
     failed = False
-    sources = ["clipboard"] if args.clipboard else args.images
     for n, source in enumerate(sources):
         start = time.perf_counter()
         try:
@@ -96,7 +106,7 @@ def main(argv: list[str] | None = None) -> int:
         else:
             if n:
                 print()
-            if args.text and len(sources) > 1:
+            if args.text and len(args.images) > 1:
                 print(f"image: {name}")
             print(render.layout(g.lines) if args.text else render.as_text(g), flush=True)
         if not args.quiet:

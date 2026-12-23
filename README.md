@@ -3,6 +3,7 @@
 Turns an image into plain text, so an LLM or agent without vision can work with it.
 
 ```bash
+glance                        # wait for Ctrl+V, read the pasted image, repeat
 glance photo.jpg              # description, text, objects with positions, map
 glance -t screenshot.png      # only the text, placed as in the image
 glance --clipboard            # the image you just copied

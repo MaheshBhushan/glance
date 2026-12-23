@@ -5,7 +5,7 @@ import math
 import pytest
 from PIL import Image, ImageDraw, ImageFont
 
-from glance import cli
+from glance import cli, paste
 from glance.model import Box, Glance, Line, Thing
 from glance.ocr import OVERLAP, SIDE, merge, plan, sideways
 from glance.render import as_text, layout, object_map
@@ -147,7 +147,39 @@ def test_transparent_pixels_become_white(monkeypatch):
 
 
 @pytest.mark.parametrize("argv", [[], ["a.png", "--clipboard"], ["--bogus"]])
-def test_bad_arguments_fail_before_any_work(argv):
+def test_bad_arguments_fail_before_any_work(argv, monkeypatch):
+    monkeypatch.setattr("sys.stdin", io.StringIO())
     with pytest.raises(SystemExit) as stop:
         cli.main(argv)
     assert stop.value.code == 2
+
+
+def keys(*chunks):
+    feed = iter(chunks)
+    return lambda: next(feed, b"")
+
+
+@pytest.mark.parametrize("key", [b"\x16", b"\r", b"\n", b"\x1b[200~\x1b[201~"])
+def test_paste_key_takes_the_clipboard(key):
+    assert paste.next_paste(keys(b"\x1b[A", b"x", key)) == [paste.CLIPBOARD]
+
+
+@pytest.mark.parametrize("key", [b"q", b"\x04", b"\x1b", b""])
+def test_quit_keys_end_the_prompt(key):
+    assert paste.next_paste(keys(key)) is None
+
+
+def test_dropped_files_are_found_however_the_terminal_writes_them(tmp_path):
+    first, second = tmp_path / "my photo.png", tmp_path / "b.png"
+    first.touch()
+    second.touch()
+    escaped = str(first).replace(" ", "\\ ")
+    assert paste.paths(str(first)) == [str(first)]
+    assert paste.paths(f"{escaped} '{second}'") == [str(first), str(second)]
+    assert paste.paths(f"{first.as_uri()}\r\n{second.as_uri()}\r\n") == [str(first), str(second)]
+    split = keys(b"\x1b[200~" + escaped[:5].encode(), escaped[5:].encode() + b"\x1b[201~")
+    assert paste.next_paste(split) == [str(first)]
+
+
+def test_pasted_prose_names_no_file():
+    assert paste.next_paste(keys(b"\x1b[200~it's just text\x1b[201~")) == []
