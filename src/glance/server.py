@@ -5,6 +5,7 @@ first such command starts it; it ends when nobody has asked for five minutes. Wh
 with it, the command reads the image itself.
 """
 
+import ctypes
 import json
 import os
 import socket
@@ -93,6 +94,17 @@ def connect() -> socket.socket | None:
         time.sleep(0.02)
 
 
+def _release() -> None:
+    """Give the allocator's free pages back; loading and decoding leave hundreds of MB it would keep."""
+    with suppress(AttributeError, OSError):  # not glibc
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+
+
+def _warm(looker) -> None:
+    looker.warm(True, True)
+    _release()
+
+
 def serve(idle: float = IDLE) -> None:
     if (path := address()) is None:
         return
@@ -116,7 +128,7 @@ def _accept(door: socket.socket) -> None:
     from .look import Looker
 
     looker, jobs, number = Looker(), PriorityQueue(), count()
-    Thread(target=looker.warm, args=(True, True), daemon=True).start()
+    Thread(target=_warm, args=(looker,), daemon=True).start()
     Thread(target=_work, args=(looker, jobs), daemon=True).start()
     while True:
         try:
@@ -168,6 +180,7 @@ def _work(looker, jobs: PriorityQueue) -> None:
                     _priority(BACKGROUND if args.later else NORMAL)
                     answer = looker.answer(data, name, args, columns)
                     cache.put(key, *answer)
+                    _release()
                 reply = {"output": answer[0], "notes": answer[1]}
             except Exception as e:  # one bad image must not end the process for everybody
                 reply = {"error": str(e) or type(e).__name__}
