@@ -172,6 +172,7 @@ def _work(looker, jobs: PriorityQueue) -> None:
         try:
             if link in gone:
                 continue
+            computed = False
             try:
                 data = Path(file).read_bytes()
                 key = cache.key(data, name, *options(args), columns)
@@ -180,7 +181,7 @@ def _work(looker, jobs: PriorityQueue) -> None:
                     _priority(BACKGROUND if args.later else NORMAL)
                     answer = looker.answer(data, name, args, columns)
                     cache.put(key, *answer)
-                    _release()
+                    computed = True
                 reply = {"output": answer[0], "notes": answer[1]}
             except Exception as e:  # one bad image must not end the process for everybody
                 reply = {"error": str(e) or type(e).__name__}
@@ -188,5 +189,7 @@ def _work(looker, jobs: PriorityQueue) -> None:
                 link.sendall(json.dumps(reply).encode() + b"\n")
             except OSError:
                 gone.add(link)
+            if computed:
+                _release()  # after the reply, so the client never waits for it
         finally:
             jobs.task_done()
